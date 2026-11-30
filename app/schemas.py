@@ -74,6 +74,7 @@ class FlightSearchCriteria(BaseModel):
     adults: int = Field(default=1, ge=1, le=9)
     cabin_class: str = "economy"
     currency: str = Field(default="CNY", min_length=3, max_length=3)
+    require_total_with_fees: bool = False
 
     @field_validator("departure_iata", "arrival_iata", "currency")
     @classmethod
@@ -94,6 +95,9 @@ class FlightOffer(BaseModel):
     source_title: str
     source_url: HttpUrl
     evidence: str = Field(description="来源页面中支持该价格的简短摘要，不得编造")
+    includes_airport_and_fuel_fees: bool = Field(default=False, description="来源明确证明往返总价包含两个方向所有航段的机建和燃油费")
+    outbound_date: date | None = None
+    return_date: date | None = None
 
 
 class FlightSearchResult(BaseModel):

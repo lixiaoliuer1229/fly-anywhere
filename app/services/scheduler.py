@@ -11,6 +11,7 @@ from app.schemas import FlightSearchCriteria
 from app.services.flight_search_agent import search_flight_prices_by_criteria
 from app.config import settings
 from app.services.route_policy import is_excluded_from_monitoring
+from app.services import weekend_monitor
 
 
 def run_exchange_rate_fetch():
@@ -36,6 +37,8 @@ def run_price_fetch(exchange_status=None):
     """Fetch and persist prices for enabled, fully specified monitored routes."""
     db = SessionLocal()
     try:
+        today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
+        weekend_monitor.prepare_routes(db, today)
         routes = [route for route in db.query(Route).filter(Route.enabled.is_(True)).all()
                   if not is_excluded_from_monitoring(route)]
         if not routes:
@@ -71,6 +74,7 @@ def run_price_fetch(exchange_status=None):
                     adults=route.adults,
                     cabin_class=route.cabin_class,
                     currency=route.currency,
+                    require_total_with_fees=(route.monitor_schedule == weekend_monitor.SCHEDULE),
                 )
                 result = asyncio.run(search_flight_prices_by_criteria(criteria))
                 run.status = "completed"

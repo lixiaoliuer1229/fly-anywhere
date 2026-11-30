@@ -1,0 +1,83 @@
+import asyncio
+import unittest
+from datetime import date
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.database import Base
+from app.models import Route
+from app.schemas import FlightOffer, FlightSearchCriteria, FlightSearchResult
+from app.services import email_report, weekend_monitor
+from app.services.flight_search_agent import search_flight_prices_by_criteria
+
+
+class WeekendMonitorTests(unittest.TestCase):
+    def test_schedule_column_migration(self):
+        import importlib.util
+        from pathlib import Path
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from sqlalchemy import inspect, text
+        path = Path(__file__).resolve().parents[1] / "migrations/versions/20261130_07_weekend_monitor.py"
+        spec = importlib.util.spec_from_file_location("weekend_migration", path)
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE routes (id INTEGER PRIMARY KEY)"))
+            migration.op = Operations(MigrationContext.configure(connection))
+            migration.upgrade()
+            self.assertIn("monitor_schedule", [column["name"] for column in inspect(connection).get_columns("routes")])
+
+    def test_weekly_rollover_and_weekdays(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            weekend_monitor.prepare_routes(db, date(2026, 11, 30))
+            routes = db.query(Route).all()
+            self.assertEqual(len(routes), 2)
+            self.assertTrue(all(r.departure_date == date(2026, 12, 4) and
+                                r.return_date == date(2026, 12, 6) and r.enabled for r in routes))
+            weekend_monitor.prepare_routes(db, date(2026, 12, 3))
+            self.assertEqual(db.query(Route).count(), 2)
+            for day in (4, 5, 6):
+                weekend_monitor.prepare_routes(db, date(2026, 12, day))
+                self.assertEqual(db.query(Route).filter_by(enabled=True).count(), 0)
+            weekend_monitor.prepare_routes(db, date(2026, 12, 7))
+            active = db.query(Route).filter_by(enabled=True).all()
+            self.assertEqual(len(active), 2)
+            self.assertTrue(all(r.departure_date == date(2026, 12, 11) and
+                                r.report_recipient == weekend_monitor.RECIPIENT for r in active))
+
+    def test_weekend_mail_is_exclusive_even_when_config_changed(self):
+        route = Route(departure_city="KHN", arrival_city="TFU",
+                      monitor_schedule=weekend_monitor.SCHEDULE, report_recipient="other@example.com")
+        with patch.object(email_report.settings, "EMAIL_TO", "lcw.1994@qq.com,514546454@qq.com"), \
+             patch.object(email_report, "send_price_report", return_value=True) as send:
+            email_report.send_scheduled_reports(MagicMock(), [route])
+        self.assertEqual(send.call_args_list[0].args[1], [])
+        private = [call for call in send.call_args_list if route in call.args[1]]
+        self.assertEqual(len(private), 1)
+        self.assertEqual(private[0].kwargs["recipient"], "lcw.1994@qq.com")
+
+    def test_only_exact_dates_and_confirmed_total_enter_history(self):
+        criteria = FlightSearchCriteria(departure_iata="KHN", arrival_iata="TFU",
+                                        departure_date=date(2026, 12, 4), return_date=date(2026, 12, 6),
+                                        require_total_with_fees=True)
+        confirmed = FlightOffer(departure="KHN", arrival="TFU", price=1200,
+                                source_title="Source", source_url="https://example.com",
+                                evidence="12月4日去、12月6日返，往返机票1000元，机建燃油200元，总价1200元",
+                                outbound_date=criteria.departure_date, return_date=criteria.return_date,
+                                includes_airport_and_fuel_fees=True)
+        bad = [confirmed.model_copy(update={"includes_airport_and_fuel_fees": False}),
+               confirmed.model_copy(update={"return_date": date(2026, 12, 7)}),
+               confirmed.model_copy(update={"currency": "USD"}),
+               confirmed.model_copy(update={"evidence": "往返起价1200元"})]
+        with patch("app.services.flight_search_agent._search_with_tavily",
+                   new=AsyncMock(return_value=FlightSearchResult(summary="Result", offers=[confirmed, *bad]))):
+            result = asyncio.run(search_flight_prices_by_criteria(criteria))
+        self.assertEqual(result.offers, [confirmed])

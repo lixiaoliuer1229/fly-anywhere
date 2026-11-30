@@ -171,6 +171,31 @@ async def _search_with_tavily(query: str, failures: list[str] | None = None) -> 
 
 async def search_flight_prices_by_criteria(criteria: FlightSearchCriteria) -> FlightSearchResult:
     """Search a known itinerary without spending an LLM call parsing it again."""
+    if criteria.require_total_with_fees:
+        query = (
+            f"{criteria.departure_date} 南昌昌北 KHN 到成都 {criteria.arrival_iata}，"
+            f"{criteria.return_date} 从同一成都机场返回南昌昌北 KHN，"
+            f"{criteria.adults} 名成人、经济舱，人民币往返总价。"
+            "仅收录来源明确确认这两个日期、两个方向全部航段且包含机建燃油费的完整总价。"
+            "禁止用裸票价、单程价、日期不匹配的起售价或估算税费。"
+            "必须在 evidence 中写明来源支持的去返日期和费用构成，"
+            "departure 和 arrival 分别填出发及去程到达的 IATA 代码。"
+            "填写 outbound_date、return_date 及 includes_airport_and_fuel_fees。"
+            "若无法确认往返总价含机建燃油，请返回空 offers。"
+        )
+        result = await _search_with_tavily(query)
+        offers = [offer for offer in result.offers
+                  if offer.includes_airport_and_fuel_fees and offer.price is not None
+                  and offer.currency.upper() == "CNY"
+                  and offer.outbound_date == criteria.departure_date
+                  and offer.return_date == criteria.return_date
+                  and offer.departure.strip().upper() == criteria.departure_iata
+                  and offer.arrival.strip().upper() == criteria.arrival_iata
+                  and "起" not in offer.evidence]
+        warning = "仅展示来源明确确认的往返含机建燃油总价，实际支付以预订页面为准。"
+        if not offers:
+            warning = "未找到可确认当周往返日期且含机建燃油的总价，本轮无有效报价。"
+        return result.model_copy(update={"offers": offers, "warning": warning})
     failures: list[str] = []
     sources = []
     if settings.SERPAPI_API_KEY:

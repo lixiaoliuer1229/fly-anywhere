@@ -14,6 +14,7 @@ from app.config import settings
 from app.models import FlightOffer, SearchRun, ExchangeRate
 from app.services.exchange_rates import MONITORED_QUOTES
 from app.services.route_policy import is_excluded_from_monitoring
+from app.services import weekend_monitor
 
 CURRENCY_NAMES = {"JPY": "日元", "CAD": "加元", "AUD": "澳元"}
 AUD_RECIPIENTS = frozenset({"lcw.1994@qq.com", "514546454@qq.com"})
@@ -148,7 +149,7 @@ def render_exchange_chart(rows, quote="JPY"):
 
 
 def route_label(route):
-    cities = {"CTU": "成都双流", "TFU": "成都天府", "YVR": "温哥华", "OSL": "奥斯陆", "LHR": "伦敦希思罗", "MIL": "米兰", "PVG": "上海浦东", "FCO": "罗马 Fiumicino", "BNE": "布里斯班", "CNS": "凯恩斯"}
+    cities = {"KHN": "南昌昌北", "CTU": "成都双流", "TFU": "成都天府", "YVR": "温哥华", "OSL": "奥斯陆", "LHR": "伦敦希思罗", "MIL": "米兰", "PVG": "上海浦东", "FCO": "罗马 Fiumicino", "BNE": "布里斯班", "CNS": "凯恩斯"}
     return f"{cities.get(route.departure_city, route.departure_city)} → {cities.get(route.arrival_city, route.arrival_city)}"
 
 
@@ -167,12 +168,17 @@ def build_report(db, routes, exchange_status=None, *, recipient=None, include_ex
     statuses = {"completed": "已完成", "failed": "失败", "running": "查询中"}
     groups = {}
     for route in routes:
+        if (getattr(route, "monitor_schedule", None) == weekend_monitor.SCHEDULE
+                and addresses != {weekend_monitor.RECIPIENT}):
+            continue
         key = (route.departure_city.strip().upper(), route.arrival_city.strip().upper(), route.departure_date)
         groups.setdefault(key, []).append(route)
     for options in groups.values():
         options.sort(key=lambda route: (route.return_date is None, route.return_date))
         route = options[0]
         heading = f"{route_label(route)}（去程 {route.departure_date}）"
+        if getattr(route, "monitor_schedule", None) == weekend_monitor.SCHEDULE:
+            heading += " · 往返总价（含机建、燃油费）"
         lines.append(heading)
         details = []
         series = []
@@ -266,6 +272,9 @@ def send_scheduled_reports(db, routes, exchange_status=None):
     exclusive = {}
     default_addresses = {address.lower() for _, address in getaddresses([settings.EMAIL_TO]) if address}
     for route in routes:
+        if getattr(route, "monitor_schedule", None) == weekend_monitor.SCHEDULE:
+            exclusive.setdefault(weekend_monitor.RECIPIENT, []).append(route)
+            continue
         recipient = (getattr(route, "report_recipient", None) or "").strip()
         if recipient:
             addresses = [address for _, address in getaddresses([recipient]) if address]
