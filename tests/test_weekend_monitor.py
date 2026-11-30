@@ -42,16 +42,16 @@ class WeekendMonitorTests(unittest.TestCase):
             self.assertEqual(len(routes), 2)
             self.assertTrue(all(r.departure_date == date(2026, 12, 4) and
                                 r.return_date == date(2026, 12, 6) and r.enabled for r in routes))
-            weekend_monitor.prepare_routes(db, date(2026, 12, 3))
-            self.assertEqual(db.query(Route).count(), 2)
-            for day in (4, 5, 6):
+            weekend_monitor.prepare_routes(db, date(2026, 12, 4))
+            self.assertEqual(db.query(Route).filter_by(enabled=True).count(), 0)
+            for day in (5, 6, 7, 8, 9, 10):
                 weekend_monitor.prepare_routes(db, date(2026, 12, day))
-                self.assertEqual(db.query(Route).filter_by(enabled=True).count(), 0)
-            weekend_monitor.prepare_routes(db, date(2026, 12, 7))
-            active = db.query(Route).filter_by(enabled=True).all()
-            self.assertEqual(len(active), 2)
-            self.assertTrue(all(r.departure_date == date(2026, 12, 11) and
-                                r.report_recipient == weekend_monitor.RECIPIENT for r in active))
+                active = db.query(Route).filter_by(enabled=True).all()
+                self.assertEqual(db.query(Route).count(), 4)
+                self.assertEqual(len(active), 2)
+                self.assertTrue(all(r.departure_date == date(2026, 12, 11) and
+                                    r.return_date == date(2026, 12, 13) and
+                                    r.report_recipient == weekend_monitor.RECIPIENT for r in active))
 
     def test_weekend_mail_is_exclusive_even_when_config_changed(self):
         route = Route(departure_city="KHN", arrival_city="TFU",

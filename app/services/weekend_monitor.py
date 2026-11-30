@@ -1,4 +1,4 @@
-"""Monday–Thursday searches for this week's Friday–Sunday trip."""
+"""Search Saturday through Thursday for the next Friday–Sunday trip."""
 from datetime import timedelta
 
 from app.models import Route
@@ -8,14 +8,15 @@ RECIPIENT = "lcw.1994@qq.com"
 
 
 def prepare_routes(db, today):
-    friday = today + timedelta(days=4 - today.weekday())
+    days_to_friday = (4 - today.weekday()) % 7
+    friday = today + timedelta(days=days_to_friday)
     sunday = friday + timedelta(days=2)
     existing = db.query(Route).filter_by(monitor_schedule=SCHEDULE).all()
     for route in existing:
-        route.enabled = (today.weekday() < 4 and route.departure_date == friday
+        route.enabled = (days_to_friday > 0 and route.departure_date == friday
                          and route.return_date == sunday)
         route.report_recipient = RECIPIENT
-    if today.weekday() < 4:
+    if days_to_friday:
         for airport in ("TFU", "CTU"):
             route = next((r for r in existing if r.departure_city == "KHN"
                           and r.arrival_city == airport and r.departure_date == friday
