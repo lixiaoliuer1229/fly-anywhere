@@ -9,6 +9,8 @@ from langchain_tavily import TavilySearch
 
 from app.config import settings
 from app.schemas import FlightSearchCriteria, FlightSearchResult
+from app.services.fliggy_flights import search_fliggy_round_trip
+from app.services.route_policy import CHENGDU_AIRPORTS
 from app.services.structured_flight_sources import (
     AmadeusFlightOffersSource,
     FlightSourceError,
@@ -172,10 +174,16 @@ async def _search_with_tavily(query: str, failures: list[str] | None = None) -> 
 async def search_flight_prices_by_criteria(criteria: FlightSearchCriteria) -> FlightSearchResult:
     """Search a known itinerary without spending an LLM call parsing it again."""
     if criteria.require_total_with_fees:
+        fliggy_failure = None
+        if settings.FLIGGY_APP_KEY and settings.FLIGGY_APP_SECRET:
+            try:
+                return await search_fliggy_round_trip(criteria)
+            except (FlightSourceError, httpx.HTTPError) as exc:
+                fliggy_failure = str(exc) if isinstance(exc, FlightSourceError) else type(exc).__name__
         airport_name = {"TFU": "天府", "CTU": "双流"}.get(criteria.arrival_iata, criteria.arrival_iata)
         query = (
             f"{criteria.departure_date} 南昌昌北 KHN 到成都{airport_name} {criteria.arrival_iata}，"
-            f"{criteria.return_date} 从成都{airport_name}返回南昌昌北 KHN，"
+            f"{criteria.return_date} 从成都任一机场（天府 TFU 或双流 CTU）返回南昌昌北 KHN，"
             f"{criteria.adults} 名成人、经济舱，人民币往返总价。"
             "优先查天巡（Skyscanner）、携程（Trip.com）和国内航司的指定日期报价，覆盖直飞和转机，"
             "查成都天府时注意江西航空等国内直飞航班。按符合条件的最低总价排序。"
@@ -186,7 +194,7 @@ async def search_flight_prices_by_criteria(criteria: FlightSearchCriteria) -> Fl
             "禁止用裸票价、单程价、日期不匹配的起售价或估算税费。"
             "必须在 evidence 中写明来源支持的去返日期和费用构成，"
             "departure 和 arrival 分别填出发及去程到达的 IATA 代码。"
-            "填写 outbound_date、return_date 及 includes_airport_and_fuel_fees。"
+            "填写 outbound_date、return_date、return_departure_iata 及 includes_airport_and_fuel_fees。"
             "若无法确认往返总价含机建燃油，请返回空 offers。"
         )
         result = await _search_with_tavily(query)
@@ -195,12 +203,15 @@ async def search_flight_prices_by_criteria(criteria: FlightSearchCriteria) -> Fl
                   and offer.currency.upper() == "CNY"
                   and offer.outbound_date == criteria.departure_date
                   and offer.return_date == criteria.return_date
+                  and (offer.return_departure_iata or "").strip().upper() in CHENGDU_AIRPORTS
                   and offer.departure.strip().upper() == criteria.departure_iata
                   and offer.arrival.strip().upper() == criteria.arrival_iata
                   and "起" not in offer.evidence]
         warning = "仅展示来源明确确认的往返含机建燃油总价，实际支付以预订页面为准。"
         if not offers:
             warning = "未找到可确认当周往返日期且含机建燃油的总价，本轮无有效报价。"
+        if fliggy_failure:
+            warning = f"飞猪查询未取得报价（{fliggy_failure}）。{warning}"
         return result.model_copy(update={"offers": offers, "warning": warning})
     failures: list[str] = []
     sources = []

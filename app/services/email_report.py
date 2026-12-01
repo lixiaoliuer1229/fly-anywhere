@@ -165,7 +165,8 @@ def weekend_lowest_prices(db, routes):
     latest = runs.order_by(SearchRun.started_at.desc()).first()
     rows = (runs.join(FlightOffer, FlightOffer.search_run_id == SearchRun.id)
             .with_entities(SearchRun.started_at, FlightOffer.price, FlightOffer.currency,
-                           FlightOffer.arrival, FlightOffer.airline, FlightOffer.source_url)
+                           FlightOffer.arrival, FlightOffer.airline, FlightOffer.source_url,
+                           FlightOffer.flight_number, SearchRun.provider)
             .filter(SearchRun.status == "completed", FlightOffer.currency == "CNY",
                     FlightOffer.price > 0, FlightOffer.is_starting_price.is_(False))
             .order_by(SearchRun.started_at, FlightOffer.id).all())
@@ -211,7 +212,9 @@ def build_report(db, routes, exchange_status=None, *, recipient=None, include_ex
             if rows and latest and rows[-1].started_at.date() == latest.started_at.date():
                 lowest = rows[-1]
                 airport = {"TFU": "成都天府", "CTU": "成都双流"}.get(lowest.arrival, lowest.arrival)
-                text = f"当日查到的最低价 ¥{lowest.price:,.2f}（含机建、燃油费） · {airport} · {lowest.airline}"
+                text = f"当日查到的最低价 ¥{lowest.price:,.2f}（含机建、燃油费） · 去程到{airport} · {lowest.airline}"
+                if lowest.provider == "fliggy_domestic":
+                    text += f" · 航班 {lowest.flight_number} · 飞猪报价，去返两张票需分别购买"
                 detail = escape(text)
                 if urlsplit(lowest.source_url).scheme in {"http", "https"}:
                     detail += f' · <a href="{escape(lowest.source_url)}">查看报价来源</a>'

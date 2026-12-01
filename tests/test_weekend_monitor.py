@@ -38,7 +38,7 @@ class WeekendMonitorTests(unittest.TestCase):
             self.assertEqual([row.price for row in render.call_args.args[0][0][1]], [1250, 1200])
             body = report.get_body(preferencelist=("html",)).get_content()
             self.assertIn("¥1,200.00", body)
-            self.assertIn("成都天府 · 江西航空", body)
+            self.assertIn("去程到成都天府 · 江西航空", body)
             self.assertIn("https://example.com/fare", body)
             self.assertNotIn("1,600", body)
             self.assertEqual(body.count("南昌往返成都最低价走势"), 1)
@@ -106,9 +106,11 @@ class WeekendMonitorTests(unittest.TestCase):
                                 source_title="Source", source_url="https://example.com",
                                 evidence="12月4日去、12月6日返，往返机票1000元，机建燃油200元，总价1200元",
                                 outbound_date=criteria.departure_date, return_date=criteria.return_date,
+                                return_departure_iata="CTU",
                                 includes_airport_and_fuel_fees=True)
         bad = [confirmed.model_copy(update={"includes_airport_and_fuel_fees": False}),
                confirmed.model_copy(update={"return_date": date(2026, 12, 7)}),
+               confirmed.model_copy(update={"return_departure_iata": "CKG"}),
                confirmed.model_copy(update={"currency": "USD"}),
                confirmed.model_copy(update={"evidence": "往返起价1200元"})]
         with patch("app.services.flight_search_agent._search_with_tavily",

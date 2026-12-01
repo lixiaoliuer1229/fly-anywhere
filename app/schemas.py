@@ -98,6 +98,7 @@ class FlightOffer(BaseModel):
     includes_airport_and_fuel_fees: bool = Field(default=False, description="来源明确证明往返总价包含两个方向所有航段的机建和燃油费")
     outbound_date: date | None = None
     return_date: date | None = None
+    return_departure_iata: str | None = Field(default=None, description="返程的出发机场三字码")
 
 
 class FlightSearchResult(BaseModel):
