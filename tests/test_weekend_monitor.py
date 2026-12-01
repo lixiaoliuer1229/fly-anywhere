@@ -1,19 +1,48 @@
 import asyncio
 import unittest
-from datetime import date
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.database import Base
-from app.models import Route
+from app.models import FlightOffer as StoredOffer, Route, SearchRun
 from app.schemas import FlightOffer, FlightSearchCriteria, FlightSearchResult
 from app.services import email_report, weekend_monitor
 from app.services.flight_search_agent import search_flight_prices_by_criteria
 
 
 class WeekendMonitorTests(unittest.TestCase):
+    def test_report_shows_one_cheapest_price_across_both_airports(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        yesterday = datetime.now().replace(hour=1, minute=30) - timedelta(days=1)
+        today = yesterday + timedelta(days=1)
+        with Session(engine) as db:
+            weekend_monitor.prepare_routes(db, date(2026, 12, 1))
+            routes = db.query(Route).all()
+            for route in routes:
+                prices = (1300, 1200) if route.arrival_city == "TFU" else (1250, 1600)
+                for stamp, price in zip((yesterday, today), prices):
+                    run = SearchRun(route=route, original_query="test", status="completed", started_at=stamp)
+                    db.add(StoredOffer(search_run=run, airline="江西航空", departure="KHN",
+                                       arrival=route.arrival_city, price=price, source_title="Test",
+                                       source_url="https://example.com/fare", evidence="含机建燃油"))
+            db.commit()
+            with patch.object(email_report, "render_chart", return_value=b"png") as render:
+                report = email_report.build_report(db, routes, recipient=weekend_monitor.RECIPIENT,
+                                                   include_exchange=False)
+            render.assert_called_once()
+            self.assertEqual([row.price for row in render.call_args.args[0][0][1]], [1250, 1200])
+            body = report.get_body(preferencelist=("html",)).get_content()
+            self.assertIn("¥1,200.00", body)
+            self.assertIn("成都天府 · 江西航空", body)
+            self.assertIn("https://example.com/fare", body)
+            self.assertNotIn("1,600", body)
+            self.assertEqual(body.count("南昌往返成都最低价走势"), 1)
+
     def test_schedule_column_migration(self):
         import importlib.util
         from pathlib import Path

@@ -172,11 +172,17 @@ async def _search_with_tavily(query: str, failures: list[str] | None = None) -> 
 async def search_flight_prices_by_criteria(criteria: FlightSearchCriteria) -> FlightSearchResult:
     """Search a known itinerary without spending an LLM call parsing it again."""
     if criteria.require_total_with_fees:
+        airport_name = {"TFU": "天府", "CTU": "双流"}.get(criteria.arrival_iata, criteria.arrival_iata)
         query = (
-            f"{criteria.departure_date} 南昌昌北 KHN 到成都 {criteria.arrival_iata}，"
-            f"{criteria.return_date} 从同一成都机场返回南昌昌北 KHN，"
+            f"{criteria.departure_date} 南昌昌北 KHN 到成都{airport_name} {criteria.arrival_iata}，"
+            f"{criteria.return_date} 从成都{airport_name}返回南昌昌北 KHN，"
             f"{criteria.adults} 名成人、经济舱，人民币往返总价。"
-            "仅收录来源明确确认这两个日期、两个方向全部航段且包含机建燃油费的完整总价。"
+            "优先查天巡（Skyscanner）、携程（Trip.com）和国内航司的指定日期报价，覆盖直飞和转机，"
+            "查成都天府时注意江西航空等国内直飞航班。按符合条件的最低总价排序。"
+            "仅收录来源明确匹配去返日期和机场、涵盖两个方向全部航段的完整总价。"
+            "如平台明确规定其展示总价已包含全部强制税费（包括适用的机建费和燃油附加费），"
+            "可接受其对应具体行程的人民币往返总价，"
+            "并在 evidence 中说明采用的是平台含税参考总价。不要把网站的其他日期示例当作本次报价。"
             "禁止用裸票价、单程价、日期不匹配的起售价或估算税费。"
             "必须在 evidence 中写明来源支持的去返日期和费用构成，"
             "departure 和 arrival 分别填出发及去程到达的 IATA 代码。"
