@@ -53,16 +53,21 @@ class WeekendMonitorTests(unittest.TestCase):
                                     r.return_date == date(2026, 12, 13) and
                                     r.report_recipient == weekend_monitor.RECIPIENT for r in active))
 
-    def test_weekend_mail_is_exclusive_even_when_config_changed(self):
+    def test_weekend_mail_joins_only_the_designated_recipients_daily_report(self):
         route = Route(departure_city="KHN", arrival_city="TFU",
                       monitor_schedule=weekend_monitor.SCHEDULE, report_recipient="other@example.com")
+        daily = Route(departure_city="BNE", arrival_city="CNS")
+        private = Route(departure_city="PVG", arrival_city="FCO",
+                        report_recipient="lcw.1994@qq.com,other@example.com")
         with patch.object(email_report.settings, "EMAIL_TO", "lcw.1994@qq.com,514546454@qq.com"), \
              patch.object(email_report, "send_price_report", return_value=True) as send:
-            email_report.send_scheduled_reports(MagicMock(), [route])
-        self.assertEqual(send.call_args_list[0].args[1], [])
-        private = [call for call in send.call_args_list if route in call.args[1]]
-        self.assertEqual(len(private), 1)
-        self.assertEqual(private[0].kwargs["recipient"], "lcw.1994@qq.com")
+            email_report.send_scheduled_reports(MagicMock(), [daily, route, private])
+        self.assertEqual(
+            [(call.kwargs["recipient"], call.args[1]) for call in send.call_args_list],
+            [("lcw.1994@qq.com", [daily, route, private]),
+             ("514546454@qq.com", [daily]), ("other@example.com", [private])],
+        )
+        self.assertTrue(send.call_args_list[0].kwargs.get("include_exchange", True))
 
     def test_only_exact_dates_and_confirmed_total_enter_history(self):
         criteria = FlightSearchCriteria(departure_iata="KHN", arrival_iata="TFU",

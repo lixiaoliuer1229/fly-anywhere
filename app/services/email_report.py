@@ -270,7 +270,8 @@ def send_scheduled_reports(db, routes, exchange_status=None):
     routes = [route for route in routes if not is_excluded_from_monitoring(route)]
     default_routes = []
     exclusive = {}
-    default_addresses = {address.lower() for _, address in getaddresses([settings.EMAIL_TO]) if address}
+    default_recipients = [address for _, address in getaddresses([settings.EMAIL_TO]) if address]
+    default_addresses = {address.lower() for address in default_recipients}
     for route in routes:
         if getattr(route, "monitor_schedule", None) == weekend_monitor.SCHEDULE:
             exclusive.setdefault(weekend_monitor.RECIPIENT, []).append(route)
@@ -285,11 +286,25 @@ def send_scheduled_reports(db, routes, exchange_status=None):
                 exclusive.setdefault(",".join(addresses), []).append(route)
         else:
             default_routes.append(route)
-    deliveries = [(default_routes, {})]
+    weekend_recipient = weekend_monitor.RECIPIENT
+    merge_weekend = (weekend_recipient in default_addresses and any(
+        getattr(route, "monitor_schedule", None) == weekend_monitor.SCHEDULE for route in routes
+    ))
+    if merge_weekend:
+        merged_routes = list(default_routes)
+        deliveries = [(merged_routes, {"recipient": weekend_recipient})]
+        other_defaults = [address for address in default_recipients if address.lower() != weekend_recipient]
+        if other_defaults:
+            deliveries.append((default_routes, {"recipient": ",".join(other_defaults)}))
+    else:
+        deliveries = [(default_routes, {})]
     exchange_addresses = {address.lower() for _, address in getaddresses([settings.EMAIL_EXCHANGE_RECIPIENTS]) if address}
     for recipient, items in exclusive.items():
         groups = {}
         for _, address in getaddresses([recipient]):
+            if merge_weekend and address.lower() == weekend_recipient:
+                merged_routes.extend(route for route in items if route not in merged_routes)
+                continue
             groups.setdefault(address.lower() in exchange_addresses, []).append(address)
         for include_exchange, addresses in groups.items():
             options = {"recipient": ",".join(addresses), "include_exchange": include_exchange}
