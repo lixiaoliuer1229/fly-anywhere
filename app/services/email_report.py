@@ -14,6 +14,7 @@ from sqlalchemy import func
 from app.config import settings
 from app.models import FlightOffer, SearchRun, ExchangeRate
 from app.services.exchange_rates import MONITORED_QUOTES
+from app.services.fliggy_flights import FLIGGY_PROVIDER
 from app.services.route_policy import is_excluded_from_monitoring
 from app.services import weekend_monitor
 
@@ -160,13 +161,14 @@ def weekend_lowest_prices(db, routes):
     """Return each day's best eligible offer and the date of the latest search."""
     runs = db.query(SearchRun).filter(
         SearchRun.route_id.in_([route.id for route in routes]),
+        SearchRun.provider == FLIGGY_PROVIDER,
         SearchRun.started_at >= datetime.now() - timedelta(days=90),
     )
     latest = runs.order_by(SearchRun.started_at.desc()).first()
     rows = (runs.join(FlightOffer, FlightOffer.search_run_id == SearchRun.id)
             .with_entities(SearchRun.started_at, FlightOffer.price, FlightOffer.currency,
                            FlightOffer.arrival, FlightOffer.airline, FlightOffer.source_url,
-                           FlightOffer.flight_number, SearchRun.provider)
+                           FlightOffer.flight_number)
             .filter(SearchRun.status == "completed", FlightOffer.currency == "CNY",
                     FlightOffer.price > 0, FlightOffer.is_starting_price.is_(False))
             .order_by(SearchRun.started_at, FlightOffer.id).all())
@@ -206,25 +208,22 @@ def build_report(db, routes, exchange_status=None, *, recipient=None, include_ex
         route = options[0]
         if key[0] == weekend_monitor.SCHEDULE:
             heading = f"南昌昌北 → 成都（去程 {route.departure_date} · 返程 {route.return_date}）"
-            text = "本轮未取得可确认含机建和燃油费的往返总价。"
-            detail = escape(text)
             rows, latest = weekend_lowest_prices(db, options)
+            text = "飞猪本轮未取得可确认含机建和燃油费的往返总价。"
+            if not (settings.FLIGGY_APP_KEY and settings.FLIGGY_APP_SECRET):
+                text = "飞猪接口尚未配置应用凭据，本轮未查询。"
+            elif latest and latest.warning:
+                text = latest.warning
+            detail = escape(text)
             if rows and latest and rows[-1].started_at.date() == latest.started_at.date():
                 lowest = rows[-1]
                 airport = {"TFU": "成都天府", "CTU": "成都双流"}.get(lowest.arrival, lowest.arrival)
-                text = f"当日查到的最低价 ¥{lowest.price:,.2f}（含机建、燃油费） · 去程到{airport} · {lowest.airline}"
-                if lowest.provider == "fliggy_domestic":
-                    text += f" · 航班 {lowest.flight_number} · 飞猪报价，去返两张票需分别购买"
+                text = (f"飞猪当日最低往返价 ¥{lowest.price:,.2f}（含机建、燃油费）"
+                        f" · 去程到{airport} · {lowest.airline} · 航班 {lowest.flight_number}"
+                        " · 去返两张票需分别购买")
                 detail = escape(text)
                 if urlsplit(lowest.source_url).scheme in {"http", "https"}:
-                    detail += f' · <a href="{escape(lowest.source_url)}">查看报价来源</a>'
-            elif route.departure_date and route.return_date:
-                search_url = (
-                    f"https://www.tianxun.com/transport/flights/khn/cctu/"
-                    f"{route.departure_date:%y%m%d}/{route.return_date:%y%m%d}/"
-                    "?adultsv2=1&cabinclass=economy&currency=CNY"
-                )
-                detail += f' · <a href="{escape(search_url)}">在天巡查看成都任一机场</a>'
+                    detail += f' · <a href="{escape(lowest.source_url)}">查看飞猪来源</a>'
             lines.extend([heading, text])
             section = f'<h2 style="font-size:18px;margin-top:28px">{escape(heading)}</h2><p>{detail}</p>'
             if rows:

@@ -1,16 +1,13 @@
-import asyncio
 import unittest
 from datetime import date, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.database import Base
 from app.models import FlightOffer as StoredOffer, Route, SearchRun
-from app.schemas import FlightOffer, FlightSearchCriteria, FlightSearchResult
 from app.services import email_report, weekend_monitor
-from app.services.flight_search_agent import search_flight_prices_by_criteria
 
 
 class WeekendMonitorTests(unittest.TestCase):
@@ -26,10 +23,16 @@ class WeekendMonitorTests(unittest.TestCase):
             for route in routes:
                 prices = (1300, 1200) if route.arrival_city == "TFU" else (1250, 1600)
                 for stamp, price in zip((yesterday, today), prices):
-                    run = SearchRun(route=route, original_query="test", status="completed", started_at=stamp)
+                    run = SearchRun(route=route, original_query="test", status="completed",
+                                    provider="fliggy_domestic", started_at=stamp)
                     db.add(StoredOffer(search_run=run, airline="江西航空", departure="KHN",
                                        arrival=route.arrival_city, price=price, source_title="Test",
                                        source_url="https://example.com/fare", evidence="含机建燃油"))
+            old_run = SearchRun(route=routes[0], original_query="test", status="completed",
+                                provider="tavily", started_at=today)
+            db.add(StoredOffer(search_run=old_run, departure="KHN", arrival="TFU", price=100,
+                               source_title="Old source", source_url="https://example.com/old",
+                               evidence="历史网页价格"))
             db.commit()
             with patch.object(email_report, "render_chart", return_value=b"png") as render:
                 report = email_report.build_report(db, routes, recipient=weekend_monitor.RECIPIENT,
@@ -98,22 +101,14 @@ class WeekendMonitorTests(unittest.TestCase):
         )
         self.assertTrue(send.call_args_list[0].kwargs.get("include_exchange", True))
 
-    def test_only_exact_dates_and_confirmed_total_enter_history(self):
-        criteria = FlightSearchCriteria(departure_iata="KHN", arrival_iata="TFU",
-                                        departure_date=date(2026, 12, 4), return_date=date(2026, 12, 6),
-                                        require_total_with_fees=True)
-        confirmed = FlightOffer(departure="KHN", arrival="TFU", price=1200,
-                                source_title="Source", source_url="https://example.com",
-                                evidence="12月4日去、12月6日返，往返机票1000元，机建燃油200元，总价1200元",
-                                outbound_date=criteria.departure_date, return_date=criteria.return_date,
-                                return_departure_iata="CTU",
-                                includes_airport_and_fuel_fees=True)
-        bad = [confirmed.model_copy(update={"includes_airport_and_fuel_fees": False}),
-               confirmed.model_copy(update={"return_date": date(2026, 12, 7)}),
-               confirmed.model_copy(update={"return_departure_iata": "CKG"}),
-               confirmed.model_copy(update={"currency": "USD"}),
-               confirmed.model_copy(update={"evidence": "往返起价1200元"})]
-        with patch("app.services.flight_search_agent._search_with_tavily",
-                   new=AsyncMock(return_value=FlightSearchResult(summary="Result", offers=[confirmed, *bad]))):
-            result = asyncio.run(search_flight_prices_by_criteria(criteria))
-        self.assertEqual(result.offers, [confirmed])
+    def test_missing_credentials_report_names_fliggy_without_other_provider_link(self):
+        route = Route(id=1, departure_city="KHN", arrival_city="TFU",
+                      departure_date=date(2026, 12, 4), return_date=date(2026, 12, 6),
+                      monitor_schedule=weekend_monitor.SCHEDULE)
+        with patch.object(email_report.settings, "FLIGGY_APP_KEY", ""), \
+             patch.object(email_report, "weekend_lowest_prices", return_value=([], None)):
+            report = email_report.build_report(MagicMock(), [route], recipient=weekend_monitor.RECIPIENT,
+                                               include_exchange=False)
+        body = report.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("飞猪接口尚未配置应用凭据", body)
+        self.assertNotIn("天巡", body)

@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl
 import httpx
 
 from app.config import settings
-from app.schemas import FlightSearchCriteria, FlightSearchResult
+from app.schemas import FlightSearchCriteria
 from app.services import fliggy_flights
 from app.services.flight_search_agent import search_flight_prices_by_criteria
 from app.services.structured_flight_sources import FlightSourceError
@@ -69,13 +69,23 @@ class FliggyFlightsTests(unittest.TestCase):
         self.assertEqual(result.offers[0].return_departure_iata, "CTU")
         self.assertTrue(result.offers[0].includes_airport_and_fuel_fees)
 
-    def test_missing_fliggy_quote_falls_back(self):
+    def test_missing_fliggy_quote_does_not_search_other_providers(self):
         with patch.object(settings, "FLIGGY_APP_KEY", "app"), patch.object(settings, "FLIGGY_APP_SECRET", "secret"), \
              patch("app.services.flight_search_agent.search_fliggy_round_trip",
                    new=AsyncMock(side_effect=FlightSourceError("缺少返程含费报价"))), \
-             patch("app.services.flight_search_agent._search_with_tavily",
-                   new=AsyncMock(return_value=FlightSearchResult(summary="No offers"))) as fallback:
+             patch("app.services.flight_search_agent._search_with_tavily", new_callable=AsyncMock) as fallback:
             result = asyncio.run(search_flight_prices_by_criteria(self.criteria))
-        fallback.assert_awaited_once()
+        fallback.assert_not_awaited()
         self.assertEqual(result.offers, [])
+        self.assertEqual(result.provider, "fliggy_domestic")
         self.assertIn("缺少返程含费报价", result.warning)
+
+    def test_missing_credentials_does_not_search_other_providers(self):
+        with patch.object(settings, "FLIGGY_APP_KEY", ""), \
+             patch("app.services.flight_search_agent._search_with_tavily", new_callable=AsyncMock) as fallback, \
+             patch("app.services.flight_search_agent.search_fliggy_round_trip", new_callable=AsyncMock) as search:
+            result = asyncio.run(search_flight_prices_by_criteria(self.criteria))
+        fallback.assert_not_awaited()
+        search.assert_not_awaited()
+        self.assertEqual(result.offers, [])
+        self.assertIn("尚未配置应用凭据", result.warning)

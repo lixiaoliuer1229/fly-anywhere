@@ -12,6 +12,7 @@ from app.services.route_policy import CHENGDU_AIRPORTS
 from app.services.structured_flight_sources import FlightSourceError, _ipv4_client
 
 
+FLIGGY_PROVIDER = "fliggy_domestic"
 METHOD = "taobao.trip.jipiao.nsearch.ow.search"
 GATEWAY = "https://eco.taobao.com/router/rest"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -132,7 +133,7 @@ async def search_fliggy_round_trip(criteria: FlightSearchCriteria) -> FlightSear
     outbound, inbound = direction_results
     outbound_price, inbound_price = outbound[0] / 100, inbound[0] / 100
     return FlightSearchResult(
-        provider="fliggy_domestic",
+        provider=FLIGGY_PROVIDER,
         summary="飞猪两张单程票分别报价，往返金额为两程含费价格之和。",
         warning="飞猪直飞组合，去返两张票需分别购买。以结算页的机建、燃油费和实际支付金额为准。",
         offers=[FlightOffer(
