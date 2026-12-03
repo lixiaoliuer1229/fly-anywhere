@@ -102,10 +102,9 @@ AI 会搜索公开网页并展示可追溯的参考结果。输入越完整，�
 
 ## 后续路线
 
-南昌往返成都的定时监控使用[飞猪国内机票搜索](https://open.fliggy.com/docs/api.htm?apiId=23247)。
-申请支持该接口和定时查价的应用权限后，在服务端配置 `FLIGGY_APP_KEY` 和 `FLIGGY_APP_SECRET`，并用实际返回的税费与结算明细核对。
-成都天府和双流均可作为去程到达或返程出发机场。飞猪来源按两张直飞单程票计算含费参考价，去程与返程需分别购买。
-未配置凭据时，日报会提示飞猪尚未启用。缺少任一程有效报价时，日报会说明查询结果。
+南昌往返成都的定时监控使用[飞猪 FlyAI](https://flyai.open.fliggy.com/docs/quickstart)，按成都全市查询一位成人的经济舱往返票。
+成都天府和双流均可作为去程到达或返程出发机场。日报只展示 FlyAI 返回的最低有效往返参考价、航班及飞猪入口。机建和燃油费以飞猪结算页为准。
+Docker 镜像已包含 FlyAI CLI。服务端可通过 `FLYAI_API_KEY` 配置正式凭据，未配置时使用官方试用模式。
 
 - 机票数据源已按 `SerpApi Google Flights → Amadeus Flight Offers → Tavily` 的优先级接入，并在密钥未配置、额度耗尽、请求失败或无结果时自动降级。SerpApi 和 Amadeus 密钥需要分别在 `.env` 中配置。
 - Amadeus 官方已提示 Self-Service 门户停止面向新用户提供；本项目仍保留 Flight Offers 适配器，供已有有效凭据的账号使用。若没有存量 Amadeus 凭据，该层会被跳过。

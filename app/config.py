@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     SERPAPI_API_KEY: str = ""
     FLIGGY_APP_KEY: str = ""
     FLIGGY_APP_SECRET: str = ""
+    FLYAI_API_KEY: str = ""
     RAPIDAPI_KEY: str = ""
     AMADEUS_API_KEY: str = ""
     AMADEUS_API_SECRET: str = ""

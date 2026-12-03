@@ -1,5 +1,6 @@
 import unittest
 from datetime import date, datetime, timedelta
+from functools import partial
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
@@ -7,10 +8,34 @@ from sqlalchemy.orm import Session
 
 from app.database import Base
 from app.models import FlightOffer as StoredOffer, Route, SearchRun
-from app.services import email_report, weekend_monitor
+from app.schemas import FlightOffer, FlightSearchResult
+from app.services import email_report, scheduler, weekend_monitor
 
 
 class WeekendMonitorTests(unittest.TestCase):
+    def test_scheduler_queries_chengdu_once_and_stores_the_winning_airport(self):
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        result = FlightSearchResult(provider="flyai", summary="test", offers=[
+            FlightOffer(departure="KHN", arrival="CTU", price=999,
+                        source_title="飞猪 FlyAI", source_url="https://router.feizhu.com/fare",
+                        evidence="去程到成都双流 · 返程从成都天府出发"),
+        ])
+        prepare = weekend_monitor.prepare_routes
+        with patch.object(scheduler, "SessionLocal", partial(Session, engine)), \
+             patch.object(weekend_monitor, "prepare_routes", side_effect=lambda db, _: prepare(db, date(2026, 12, 1))), \
+             patch.object(scheduler, "search_weekend_fare", return_value=result) as flyai, \
+             patch.object(email_report, "send_scheduled_reports") as send:
+            scheduler.run_price_fetch()
+        flyai.assert_called_once_with(date(2026, 12, 4), date(2026, 12, 6))
+        send.assert_called_once()
+        with Session(engine) as db:
+            run = db.query(SearchRun).one()
+            offer = db.query(StoredOffer).one()
+            self.assertEqual((run.provider, run.route.arrival_city, run.status), ("flyai", "CTU", "completed"))
+            self.assertEqual((offer.price, offer.arrival), (999, "CTU"))
+
     def test_report_shows_one_cheapest_price_across_both_airports(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
@@ -24,12 +49,14 @@ class WeekendMonitorTests(unittest.TestCase):
                 prices = (1300, 1200) if route.arrival_city == "TFU" else (1250, 1600)
                 for stamp, price in zip((yesterday, today), prices):
                     run = SearchRun(route=route, original_query="test", status="completed",
-                                    provider="fliggy_domestic", started_at=stamp)
-                    db.add(StoredOffer(search_run=run, airline="江西航空", departure="KHN",
+                                    provider="flyai", started_at=stamp)
+                    airport = "成都天府" if route.arrival_city == "TFU" else "成都双流"
+                    db.add(StoredOffer(search_run=run, airline="江西航空", flight_number="RY1234 / RY4321", departure="KHN",
                                        arrival=route.arrival_city, price=price, source_title="Test",
-                                       source_url="https://example.com/fare", evidence="含机建燃油"))
+                                       source_url="https://router.feizhu.com/fare",
+                                       evidence=f"去程到{airport} · 返程从成都双流出发"))
             old_run = SearchRun(route=routes[0], original_query="test", status="completed",
-                                provider="tavily", started_at=today)
+                                provider="fliggy_domestic", started_at=today)
             db.add(StoredOffer(search_run=old_run, departure="KHN", arrival="TFU", price=100,
                                source_title="Old source", source_url="https://example.com/old",
                                evidence="历史网页价格"))
@@ -41,8 +68,9 @@ class WeekendMonitorTests(unittest.TestCase):
             self.assertEqual([row.price for row in render.call_args.args[0][0][1]], [1250, 1200])
             body = report.get_body(preferencelist=("html",)).get_content()
             self.assertIn("¥1,200.00", body)
-            self.assertIn("去程到成都天府 · 江西航空", body)
-            self.assertIn("https://example.com/fare", body)
+            self.assertIn("去程到成都天府 · 返程从成都双流出发 · 江西航空", body)
+            self.assertIn("机建和燃油费以飞猪结算页为准", body)
+            self.assertIn("https://router.feizhu.com/fare", body)
             self.assertNotIn("1,600", body)
             self.assertEqual(body.count("南昌往返成都最低价走势"), 1)
 
@@ -101,14 +129,13 @@ class WeekendMonitorTests(unittest.TestCase):
         )
         self.assertTrue(send.call_args_list[0].kwargs.get("include_exchange", True))
 
-    def test_missing_credentials_report_names_fliggy_without_other_provider_link(self):
+    def test_no_fare_report_names_flyai_without_other_provider_link(self):
         route = Route(id=1, departure_city="KHN", arrival_city="TFU",
                       departure_date=date(2026, 12, 4), return_date=date(2026, 12, 6),
                       monitor_schedule=weekend_monitor.SCHEDULE)
-        with patch.object(email_report.settings, "FLIGGY_APP_KEY", ""), \
-             patch.object(email_report, "weekend_lowest_prices", return_value=([], None)):
+        with patch.object(email_report, "weekend_lowest_prices", return_value=([], None)):
             report = email_report.build_report(MagicMock(), [route], recipient=weekend_monitor.RECIPIENT,
                                                include_exchange=False)
         body = report.get_body(preferencelist=("html",)).get_content()
-        self.assertIn("飞猪接口尚未配置应用凭据", body)
+        self.assertIn("FlyAI 本轮未取得往返参考票价", body)
         self.assertNotIn("天巡", body)

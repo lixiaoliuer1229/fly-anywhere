@@ -9,6 +9,7 @@ from app.database import SessionLocal
 from app.models import FlightOffer as FlightOfferRecord, Route, SearchRun
 from app.schemas import FlightSearchCriteria
 from app.services.flight_search_agent import search_flight_prices_by_criteria
+from app.services.flyai_flights import PROVIDER as FLYAI_PROVIDER, search_weekend_fare
 from app.config import settings
 from app.services.route_policy import is_excluded_from_monitoring
 from app.services import weekend_monitor
@@ -45,19 +46,31 @@ def run_price_fetch(exchange_status=None):
             print("No routes configured, skipping fetch.")
 
         import asyncio
+        weekend_routes = {
+            (route.departure_date, route.return_date, route.arrival_city): route.id
+            for route in routes if route.monitor_schedule == weekend_monitor.SCHEDULE
+        }
+        checked_weekends = set()
         for route in routes:
             if not route.departure_date or not route.return_date:
                 print(f"Skipping route {route.id}: departure/return dates are required")
                 continue
+            is_weekend = route.monitor_schedule == weekend_monitor.SCHEDULE
+            if is_weekend:
+                dates = (route.departure_date, route.return_date)
+                if dates in checked_weekends:
+                    continue
+                checked_weekends.add(dates)
+            destination = "CTU/TFU" if is_weekend else route.arrival_city
             query = (
-                f"{route.departure_city}->{route.arrival_city} "
+                f"{route.departure_city}->{destination} "
                 f"{route.departure_date.isoformat()}~{route.return_date.isoformat()}"
             )
             run = SearchRun(
                 route_id=route.id,
                 original_query=query,
                 status="running",
-                provider="scheduled",
+                provider=FLYAI_PROVIDER if is_weekend else "scheduled",
                 model=settings.AI_MODEL,
                 started_at=datetime.now(),
             )
@@ -66,17 +79,21 @@ def run_price_fetch(exchange_status=None):
             db.refresh(run)
             run_id = run.id
             try:
-                criteria = FlightSearchCriteria(
-                    departure_iata=route.departure_city,
-                    arrival_iata=route.arrival_city,
-                    departure_date=route.departure_date,
-                    return_date=route.return_date,
-                    adults=route.adults,
-                    cabin_class=route.cabin_class,
-                    currency=route.currency,
-                    require_total_with_fees=(route.monitor_schedule == weekend_monitor.SCHEDULE),
-                )
-                result = asyncio.run(search_flight_prices_by_criteria(criteria))
+                if is_weekend:
+                    result = search_weekend_fare(route.departure_date, route.return_date)
+                    if result.offers:
+                        run.route_id = weekend_routes.get((*dates, result.offers[0].arrival), route.id)
+                else:
+                    criteria = FlightSearchCriteria(
+                        departure_iata=route.departure_city,
+                        arrival_iata=route.arrival_city,
+                        departure_date=route.departure_date,
+                        return_date=route.return_date,
+                        adults=route.adults,
+                        cabin_class=route.cabin_class,
+                        currency=route.currency,
+                    )
+                    result = asyncio.run(search_flight_prices_by_criteria(criteria))
                 run.status = "completed"
                 run.provider = result.provider
                 run.summary = result.summary
